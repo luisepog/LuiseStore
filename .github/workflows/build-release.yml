@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.name }}
-    runs-on: macos-16
+    runs-on: macos-15
     timeout-minutes: 60
     strategy:
       fail-fast: false
