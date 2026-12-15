@@ -4,6 +4,12 @@ $(TOPTARGETS): pre_build make_fastPathSign make_roothelper make_luisestore make_
 
 luisestore_lite_roothide: make_luisestore_lite_roothide
 
+# The legacy-arm64 persistence helper is signed with legacy.p12 and is only
+# consumed by build_installer15 (iOS 15 victim IPA), which CI does not build.
+# Signing it is also the step that aborts in CI (ldid -K legacy.p12), so skip
+# it there. Full local builds (`make all`) still produce it.
+SKIP_LEGACY_HELPER := $(if $(filter ci-build,$(MAKECMDGOALS)),1,0)
+
 # CI entrypoint: full build without victim-IPA-dependent installer targets
 ci-build: pre_build make_fastPathSign make_roothelper make_luisestore make_trollhelper_embedded make_trollhelper_package assemble_luisestore make_luisestore_lite
 
@@ -34,9 +40,13 @@ make_trollhelper_embedded:
 	@$(MAKE) clean -C ./TrollHelper
 	@$(MAKE) -C ./TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 $(if $(filter clean,$(MAKECMDGOALS)),clean,all)
 	@cp ./TrollHelper/.theos/obj/LuiseStorePersistenceHelper.app/LuiseStorePersistenceHelper ./_build/PersistenceHelper_Embedded
-	@$(MAKE) clean -C ./TrollHelper
-	@$(MAKE) -C ./TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 LEGACY_CT_BUG=1 $(if $(filter clean,$(MAKECMDGOALS)),clean,all)
-	@cp ./TrollHelper/.theos/obj/LuiseStorePersistenceHelper.app/LuiseStorePersistenceHelper ./_build/PersistenceHelper_Embedded_Legacy_arm64
+	@if [ "$(SKIP_LEGACY_HELPER)" != "1" ]; then \
+		$(MAKE) clean -C ./TrollHelper; \
+		$(MAKE) -C ./TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 LEGACY_CT_BUG=1 $(if $(filter clean,$(MAKECMDGOALS)),clean,all); \
+		cp ./TrollHelper/.theos/obj/LuiseStorePersistenceHelper.app/LuiseStorePersistenceHelper ./_build/PersistenceHelper_Embedded_Legacy_arm64; \
+	else \
+		echo "Skipping legacy-arm64 persistence helper (only needed for iOS 15 installer IPA)"; \
+	fi
 	@$(MAKE) clean -C ./TrollHelper
 	@$(MAKE) -C ./TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 CUSTOM_ARCHS=arm64e $(if $(filter clean,$(MAKECMDGOALS)),clean,all)
 	@cp ./TrollHelper/.theos/obj/LuiseStorePersistenceHelper.app/LuiseStorePersistenceHelper ./_build/PersistenceHelper_Embedded_Legacy_arm64e

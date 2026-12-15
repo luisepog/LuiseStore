@@ -24,7 +24,9 @@ LuiseStorePersistenceHelper_PRIVATE_FRAMEWORKS = Preferences MobileContainerMana
 LuiseStorePersistenceHelper_CFLAGS = -fobjc-arc -I../Shared -I$(shell brew --prefix)/opt/libarchive/include
 
 ifeq ($(LEGACY_CT_BUG),1)
-LuiseStorePersistenceHelper_CODESIGN_FLAGS = -Sentitlements.plist -K../legacy.p12
+# -U (empty password) keeps ldid from prompting for the p12 passphrase in
+# non-interactive builds. legacy.p12 has no password.
+LuiseStorePersistenceHelper_CODESIGN_FLAGS = -Sentitlements.plist -K../legacy.p12 -U
 LuiseStorePersistenceHelper_CFLAGS += -DLEGACY_CT_BUG=1
 else
 LuiseStorePersistenceHelper_CODESIGN_FLAGS = --entitlements entitlements.plist
