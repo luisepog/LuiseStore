@@ -30,6 +30,9 @@ extern NSString* getNSStringFromFile(int fd);
 extern void printMultilineNSString(NSString* stringToPrint);
 extern int spawnRoot(NSString* path, NSArray* args, NSString** stdOut, NSString** stdErr);
 extern void killall(NSString* processName, BOOL softly);
+extern void enumerateProcessesUsingBlock(void (^enumerator)(pid_t pid, NSString* executablePath, BOOL* stop));
+// BKS termination is async; wait for the process to exit before replacing its bundle.
+extern void waitForAppToTerminate(NSString* appBundlePath, NSTimeInterval timeout);
 extern void respring(void);
 extern void fetchLatestLuiseStoreVersion(void (^completionHandler)(NSString* latestVersion));
 extern void fetchLatestLdidVersion(void (^completionHandler)(NSString* latestVersion));

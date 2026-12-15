@@ -1,4 +1,5 @@
 #import <stdio.h>
+#import <unistd.h>
 #import "unarchive.h"
 @import Foundation;
 #import "uicache.h"
@@ -160,6 +161,26 @@ NSURL* findAppURLInBundleURL(NSURL* bundleURL)
 	NSString* appName = findAppNameInBundlePath(bundleURL.path);
 	if(!appName) return nil;
 	return [bundleURL URLByAppendingPathComponent:appName];
+}
+
+// A bundle container can hold more than one .app (e.g. a leftover from a
+// failed install). findAppURLInBundleURL just returns the first one, so on an
+// update we could delete or re-register the wrong bundle. Prefer the bundle
+// whose Info.plist CFBundleIdentifier matches the app we are installing.
+NSURL* findAppURLInBundleURLForBundleID(NSURL* bundleURL, NSString* appId)
+{
+	if(!bundleURL || !appId) return nil;
+	NSArray* items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundleURL.path error:nil];
+	for(NSString* item in items)
+	{
+		if(![item.pathExtension isEqualToString:@"app"]) continue;
+		NSString* appPath = [bundleURL.path stringByAppendingPathComponent:item];
+		if([appIdForAppPath(appPath) isEqualToString:appId])
+		{
+			return [NSURL fileURLWithPath:appPath];
+		}
+	}
+	return nil;
 }
 
 BOOL isMachoFile(NSString* filePath)
@@ -889,6 +910,22 @@ void applyPatchesToInfoDictionary(NSString* appPath)
 	[infoDictM writeToURL:infoPlistURL error:nil];
 }
 
+// Drop an existing LaunchServices registration before registering a freshly
+// signed binary in its place. registerApplicationDictionary can leave stale
+// signature/entitlement metadata behind on an in-place update, and the app is
+// then killed at launch. Unregistering by bundle ID also handles the case
+// where the new bundle has a different name than the old one.
+void unregisterAppRegistration(NSString* appId)
+{
+	if(!appId) return;
+	LSApplicationProxy* app = [LSApplicationProxy applicationProxyForIdentifier:appId];
+	NSURL* bundleURL = app.bundleURL;
+	if(bundleURL)
+	{
+		[[LSApplicationWorkspace defaultWorkspace] unregisterApplication:bundleURL];
+	}
+}
+
 // 170: failed to create container for app bundle
 // 171: a non luisestore app with the same identifier is already installled
 // 172: no info.plist found in app
@@ -941,8 +978,15 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 	}
 
 	MCMAppContainer* appContainer = [MCMAppContainer containerWithIdentifier:appId createIfNecessary:NO existed:nil error:nil];
+
+	// Remember whether this is an in-place update. Updates need extra care:
+	// LaunchServices/FrontBoard otherwise keep stale registration and signature
+	// metadata from the previous binary, which makes the newly installed app get
+	// killed as soon as it is launched.
+	BOOL isUpdate = (appContainer != nil);
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
 	(void)appContainer; // bundle install handled below via jbroot/Applications
+	isUpdate = [[NSFileManager defaultManager] fileExistsAtPath:[jbroot(@"/Applications") stringByAppendingPathComponent:appBundleToInstallPath.lastPathComponent]];
 #endif
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
 	// On roothide the bundle lives in jbroot/Applications, not in an MCM app bundle container.
@@ -969,6 +1013,9 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 	if(!isLSUpdate)
 	{
 		BKSTerminateApplicationForReasonAndReportWithDescription(appId, 5, false, @"LuiseStore - App updated");
+		// Wait for the old process to actually die before we replace its bundle,
+		// otherwise the next launch can be killed due to stale process state.
+		waitForAppToTerminate(appBundleURL.path, 2.0);
 	}
 
 	NSLog(@"[installApp] replacing existing app with new version");
@@ -1000,7 +1047,7 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 
 		// Check if the existing app bundle is empty
 		NSURL* bundleContainerURL = appContainer.url;
-		NSURL* appBundleURL = findAppURLInBundleURL(bundleContainerURL);
+		NSURL* appBundleURL = findAppURLInBundleURLForBundleID(bundleContainerURL, appId) ?: findAppURLInBundleURL(bundleContainerURL);
 
 		// Make sure the installed app is a LuiseStore app or the container is empty (or the force flag is set)
 		NSURL* luiseStoreMarkURL = [bundleContainerURL URLByAppendingPathComponent:LS_ACTIVE_MARKER];
@@ -1021,6 +1068,9 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 		if(!isLSUpdate)
 		{
 			BKSTerminateApplicationForReasonAndReportWithDescription(appId, 5, false, @"LuiseStore - App updated");
+			// Wait for the old process to actually die before we replace its bundle,
+			// otherwise the next launch can be killed due to stale process state.
+			waitForAppToTerminate(appBundleURL.path, 2.0);
 		}
 
 		NSLog(@"[installApp] replacing existing app with new version");
@@ -1171,6 +1221,9 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 
 	fixPermissionsOfAppBundle(updatedAppURL.path);
 	if (!skipUICache) {
+		// On an update, drop the old registration first so no stale signature or
+		// entitlement metadata survives the in-place bundle replacement.
+		if (isUpdate) unregisterAppRegistration(appId);
 		// Apps in jbroot are jailbreak apps: always register as System so they show up like Sileo-installed apps
 		if (!registerPath(updatedAppURL.path, 0, YES)) {
 			[[NSFileManager defaultManager] removeItemAtURL:updatedAppURL error:nil];
@@ -1196,9 +1249,12 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isLSUpdate,
 
 	// At this point the (new version of the) app is installed but still needs to be registered
 	// Also permissions need to be fixed
-	NSURL* updatedAppURL = findAppURLInBundleURL(appContainer.url);
+	NSURL* updatedAppURL = findAppURLInBundleURLForBundleID(appContainer.url, appId) ?: findAppURLInBundleURL(appContainer.url);
 	fixPermissionsOfAppBundle(updatedAppURL.path);
 	if (!skipUICache) {
+		// On an update, drop the old registration first so no stale signature or
+		// entitlement metadata survives the in-place bundle replacement.
+		if (isUpdate) unregisterAppRegistration(appId);
 		if (!registerPath(updatedAppURL.path, 0, !shouldRegisterAsUserByDefault())) {
 			[[NSFileManager defaultManager] removeItemAtURL:appContainer.url error:nil];
 			return 181;

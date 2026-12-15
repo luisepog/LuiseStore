@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #import <spawn.h>
+#import <unistd.h>
 #import <sys/sysctl.h>
 #import <mach-o/dyld.h>
 #import <roothide.h>
@@ -292,6 +293,36 @@ void killall(NSString* processName, BOOL softly)
 			}
 		}
 	});
+}
+
+// BKS termination is asynchronous. Replacing an app's bundle while its old
+// process is still alive leaves FrontBoard / LaunchServices with a stale view
+// of the app (old path, signature and entitlements). The next launch is then
+// killed before it reaches main(). Wait for the process to actually exit
+// before swapping the bundle and re-registering it.
+void waitForAppToTerminate(NSString* appBundlePath, NSTimeInterval timeout)
+{
+	if(!appBundlePath) return;
+
+	// /var is a symlink to /private/var; normalize both sides so the prefix
+	// comparison works regardless of which form sysctl reports.
+	NSString* bundlePath = appBundlePath.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+	NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while(1)
+	{
+		__block BOOL stillRunning = NO;
+		enumerateProcessesUsingBlock(^(pid_t pid, NSString* executablePath, BOOL* stop)
+		{
+			if([executablePath.stringByResolvingSymlinksInPath.stringByStandardizingPath hasPrefix:bundlePath])
+			{
+				stillRunning = YES;
+				*stop = YES;
+			}
+		});
+
+		if(!stillRunning || [NSDate dateWithTimeIntervalSinceNow:0] >= deadline) break;
+		usleep(50 * 1000);
+	}
 }
 
 void respring(void)
